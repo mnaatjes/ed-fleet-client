@@ -22,7 +22,7 @@ Bundling both paradigms inside one package creates cognitive and operational fri
 
 This draft ADR specifies splitting `ed-fleet-client` into two isolated packages: `ed-state-client` and `ed-event-client`. Any higher-level composite SDK is explicitly deferred until both core packages are stable.
 
-> **Prerequisite Reading:** See [`event_driven_telemetry_and_state_fundamentals.md`](../../notes/event_driven_telemetry_and_state_fundamentals.md) for the 3-actor Scoreboard vs. Doorbell primer.
+> **Prerequisite Reading:** See [`event_driven_telemetry_and_state_fundamentals.md`](../../notes/event_driven_telemetry_and_state_fundamentals.md) for the 3-actor Scoreboard vs. Doorbell primer and [`glossary.md`](../../reference/glossary.md) for all canonical term definitions.
 
 ---
 
@@ -44,8 +44,8 @@ flowchart TD
 
 | Repository | Mental Model | Who Calls Whom? (`Caller -> Target`) | Core Pipeline | Remembers State? |
 | :--- | :--- | :--- | :--- | :--- |
-| **`ed-state-client`** | **Scoreboard (Pull)** | **Your App** reads **`ed-state-client`** RAM | **The Game** $\to$ Invariant Gate $\to$ Pure Reducers $\to$ RAM Whiteboard | **Yes** (latest immutable snapshot) |
-| **`ed-event-client`** | **Doorbell (Push)** | **`ed-event-client`** calls **Your App's** callback | **The Game** $\to$ Deduplication Filter $\to$ Async Callback Fanout | **No** (forgets immediately) |
+| **`ed-state-client`** | **Scoreboard (Pull)** | **Your App** reads **`ed-state-client`** RAM **Snapshot** | **The Game** $\to$ **Invariant Gate** $\to$ Pure **Reducers** $\to$ RAM **Snapshot** | **Yes** (latest immutable **Snapshot**) |
+| **`ed-event-client`** | **Doorbell (Push)** | **`ed-event-client`** calls **Your App's Callback** | **The Game** $\to$ **Deduplication** $\to$ **Event Bus** $\to$ **Callbacks** | **No** (forgets immediately) |
 
 ---
 
@@ -54,84 +54,84 @@ flowchart TD
 ### A. Repository 1: `ed-state-client`
 
 * **Repository Identity:** `github.com/mnaatjes/ed-state-client`
-* **Target Audience:** Cockpit simulators, HUD overlays (Dear ImGui, Qt, Flutter), telemetry loggers, and immediate-mode render loops.
+* **Target Apps (`Your App`):** Cockpit simulators, HUD overlays (Dear ImGui, Qt, Flutter), telemetry loggers, and immediate-mode render loops.
 * **Scope & Boundaries:**
-  * **Strictly In-Scope:** Wire transport ingestion; invariant flight regime gating (`validate_mutex_invariants()`); pure mathematical event reducers; typed dataclass state projections (`LocationProjection`, `ShipProjection`, `SessionProjection`).
-  * **Strictly Out-of-Scope:** Event bus subscription, user callbacks (`@client.on`), discord alerts, arbitrary background user tasks, and astronomical route calculations.
+  * **Strictly In-Scope:** Wire transport ingestion; **Initial State Seeding**; **Invariant Gate** (`validate_mutex_invariants()`); pure **Reducers**; immutable dataclass **Snapshots** (`LocationProjection`, `ShipProjection`, `SessionProjection`).
+  * **Strictly Out-of-Scope:** **Event Bus**, **Subscribers**, **Callbacks** (`@client.on`), Discord alerts, background user tasks, and astronomical route calculations.
 
 #### Directory Topology
-```
+```text
 ed-state-client/
 ├── pyproject.toml
 ├── src/
 │   └── ed_state_client/
-│       ├── __init__.py                     # Exports StateClient, StateConfig, Projections
+│       ├── __init__.py                     # Exports StateClient, StateConfig, Snapshots
 │       ├── core/
 │       │   ├── domain/
-│       │   │   ├── invariants.py           # Physical flight regime gates (Mutex validation)
-│       │   │   ├── models.py               # Immutable State Projection dataclasses
-│       │   │   └── reducers/               # Pure functional reducers (def reduce_*(current, event))
+│       │   │   ├── invariants.py           # Invariant Gate (Mutex Invariant validation)
+│       │   │   ├── models.py               # Immutable Snapshot dataclasses
+│       │   │   └── reducers/               # Pure Reducers (def reduce_*(current, event))
 │       │   │       ├── location.py
 │       │   │       ├── ship.py
 │       │   │       ├── session.py
 │       │   │       └── exploration.py
-│       │   └── engine.py                   # Atomic in-memory state engine container
+│       │   └── engine.py                   # Atomic Reference Swap state container
 │       ├── ports/
 │       │   ├── transport_port.py           # Ingestion wire contract
-│       │   └── state_store_port.py         # State read contract
+│       │   └── state_store_port.py         # Snapshot read contract
 │       └── adapters/
 │           ├── http_sse_transport.py       # Default driven transport for ed-telemetry
-│           └── client.py                   # StateClient facade exposing .location, .ship, .session
+│           └── client.py                   # StateClient exposing .location, .ship, .session
 └── tests/
 ```
 
-#### Consumer Code Recipe
+#### Your App Code Recipe (**Pull** / **State Sampling**)
 ```python
 from ed_state_client import StateClient
 
 async with StateClient(url="http://localhost:8080/api/v1") as client:
     while True:
-        # Instant synchronous read directly from RAM (nanoseconds)
+        # Instant synchronous Pull directly from RAM Snapshot (nanoseconds)
         print(f"System: {client.location.star_system}, Docked: {client.location.docked}")
         await asyncio.sleep(0.5)
 ```
 
 #### Key Concepts Covered
-1. **Pure Reducer State Machines:** State transitions are isolated, deterministic functions with zero side effects ($S_{t+1} = \text{reduce}(S_t, E)$).
-2. **Physical Invariant Enforcement:** Dropping corrupted or impossible telemetry packets prior to state mutation.
-3. **Nanosecond In-Memory State Sampling:** Reading local RAM variables directly inside high-frequency game loops (60 FPS / 16ms) without async overhead.
+1. **Pure Reducers:** State transitions are isolated, deterministic functions with zero side effects ($S_{t+1} = \text{reduce}(S_t, E)$).
+2. **Invariant Gate:** Drops physically impossible **Frames** violating **Mutex Invariants** prior to running **Reducers**.
+3. **State Sampling (Pull):** **Your App** reads local RAM **Snapshots** inside high-frequency game loops (60 FPS / 16ms) with zero network overhead.
 
 ---
 
 ### B. Repository 2: `ed-event-client`
 
 * **Repository Identity:** `github.com/mnaatjes/ed-event-client`
-* **Target Audience:** Automation bots (Discord, Twitch), spatial warning sirens, voice assistants, and reactive automation scripts.
+* **Target Apps (`Your App`):** Automation bots (Discord, Twitch), spatial warning sirens, voice assistants, and reactive automation scripts.
 * **Scope & Boundaries:**
-  * **Strictly In-Scope:** Real-time socket/SSE stream ingestion; historical frame deduping/filtering; typed domain event fanout; listener subscription management (`@client.on(EventType)`, `subscribe()`); non-blocking background task scheduling.
-  * **Strictly Out-of-Scope:** Long-term state caching; maintaining historical coordinates; ship loadout models; route calculation.
+  * **Strictly In-Scope:** Real-time SSE/WebSocket stream ingestion; **Historical Frame Filtering**; **Deduplication**; **Event Bus** **Subscriber** management (`@client.on(EventType)`, `subscribe()`); **Fire-and-Forget** **Callback** scheduling; **One-Shot Awaiters** (`wait_for`).
+  * **Strictly Out-of-Scope:** Storing **State** or **Snapshots**; ship loadout models; **Invariant Gate** filtering; route calculation.
 
 #### Directory Topology
-```
+```text
 ed-event-client/
 ├── pyproject.toml
 ├── src/
 │   └── ed_event_client/
-│       ├── __init__.py                     # Exports EventClient, EventConfig, Subscription
+│       ├── __init__.py                     # Exports EventClient, EventConfig, Subscriber
 │       ├── core/
-│       │   ├── dispatcher.py               # Fast in-memory pub/sub event registry
-│       │   ├── models.py                   # Subscription metadata, handler type signatures
-│       │   └── filters.py                  # Deduplication, historical timestamp filtering
+│       │   ├── bus.py                      # Stateless in-memory Event Bus
+│       │   ├── models.py                   # Subscriber metadata, Callback type signatures
+│       │   └── filters.py                  # Deduplication, Historical Frame Filtering
 │       ├── ports/
 │       │   ├── transport_port.py           # Ingestion wire contract
-│       │   └── dispatcher_port.py          # Pub/sub interface contract
+│       │   └── event_bus_port.py           # Event Bus interface contract
 │       └── adapters/
 │           ├── http_sse_transport.py       # Default driven transport for ed-telemetry
 │           └── client.py                   # EventClient exposing .on(), .subscribe(), .wait_for()
 └── tests/
 ```
 
-#### Consumer Code Recipe
+#### Your App Code Recipe (**Push** / **Event Bus**)
 ```python
 from ed_event_client import EventClient
 from ed_models.events import FSDJump, UnderAttack
@@ -150,22 +150,22 @@ await client.start()
 ```
 
 #### Key Concepts Covered
-1. **Observer Decoupling:** Event producers and external consumer handlers have zero direct knowledge of each other.
-2. **Fire-and-Forget Concurrency:** User listeners are scheduled via `asyncio.create_task()`, preventing slow consumer handlers from blocking network stream ingestion.
-3. **One-Shot Awaiters (`wait_for`):** Coroutine futures that resolve when a specific game event occurs, ideal for procedural workflows.
+1. **Event Bus Decoupling:** **The Game** and **Your App's Callbacks** have zero direct knowledge of each other.
+2. **Fire-and-Forget Concurrency:** **Callbacks** are scheduled via `asyncio.create_task()`, preventing slow **Callbacks** from stalling network stream ingestion.
+3. **One-Shot Awaiters (`wait_for`):** Coroutine futures that pause **Your App** until one specific **Event** arrives, ideal for procedural workflows.
 
 ---
 
 ## 4. Consequences and Trade-Offs
 
 ### Positive Consequences
-* **Architectural & Cognitive Clarity:** Completely eradicates confusion between state reducers and the event bus by giving each its own discrete package and clean mental model.
-* **Zero Overhead for Single-Purpose Apps:** Cockpit HUDs can depend solely on `ed-state-client` without pulling in event bus dispatchers. Notification bots can depend solely on `ed-event-client` without allocating state projection trees.
-* **Independent Testability & Verification:** Each repository can establish isolated unit, integration, and performance test suites without mocking or coordinating cross-paradigm behavior.
-* **Focused Release Cadence:** Changes to state reduction logic (e.g. tracking new inventory models) do not trigger new releases or breaking changes for event-streaming consumers.
+* **Architectural & Cognitive Clarity:** Eradicates confusion between **Reducers** (**Pull**) and the **Event Bus** (**Push**) by giving each its own isolated package and mental model.
+* **Zero Overhead for Single-Purpose Apps:** HUDs depend solely on `ed-state-client` without pulling in an **Event Bus**. Notification bots depend solely on `ed-event-client` without allocating **Snapshot** memory.
+* **Independent Testability & Verification:** Each repository maintains isolated unit, integration, and performance test suites without coordinating cross-paradigm behavior.
+* **Focused Release Cadence:** Changes to **Reducers** do not trigger new releases or breaking changes for **Event Bus** apps.
 
 ### Deferred Concerns: High-Level Facade SDK
-* Composing a unified facade SDK (e.g. `ed-fleet-sdk` or `EliteDangerousClient`) that binds both state and events under a single connection is explicitly deferred.
+* Composing a unified facade SDK (e.g. `ed-fleet-sdk` or `EliteDangerousClient`) that binds both **State** and **Events** under a single connection is explicitly deferred.
 * Attempting facade composition prior to proving the operational boundaries of `ed-state-client` and `ed-event-client` creates premature coupling.
 * Once both client libraries are independently verified, a composite facade can be evaluated as an optional orchestration layer.
 

@@ -9,8 +9,9 @@ last_updated_at: "2026-12-11"
 
 > **30-Second Summary**
 >
-> - **State (`ed-state-client`) is a Scoreboard.** A **Reducer** updates the board in the background. **Your App** reads the board whenever it wants (**Pull**).
-> - **Events (`ed-event-client`) are a Doorbell.** An **Event Bus** remembers nothing. When something happens, **The Library** interrupts and calls **Your App** (**Push**).
+> - **State (`ed-state-client`) is a Scoreboard.** A **Reducer** updates an immutable **Snapshot** in the background. **Your App** reads that **Snapshot** whenever it wants (**Pull**).
+> - **Events (`ed-event-client`) are a Doorbell.** An **Event Bus** remembers nothing. When an **Event** arrives, **The Library** interrupts and calls **Your App's Callback** (**Push**).
+> - **Canonical Terms:** All bolded terms follow [`architecture/reference/glossary.md`](../reference/glossary.md).
 
 ---
 
@@ -101,24 +102,24 @@ sequenceDiagram
 ### 15-Line Runnable Example (Watch Who Calls Whom)
 
 ```python
-# --- THE LIBRARY (Doorbell) ---
-listeners: list = []
+# --- THE LIBRARY (Doorbell / Event Bus) ---
+subscribers: list = []
 
 def subscribe(callback) -> None:
-    print(f"[YOUR APP -> LIBRARY] Registered {callback.__name__}")
-    listeners.append(callback)
+    print(f"[YOUR APP -> LIBRARY] Registered Callback: {callback.__name__}")
+    subscribers.append(callback)
 
 def on_game_packet(new_system: str) -> None:
-    print(f"[GAME -> LIBRARY] Packet arrived: Jumped to {new_system}")
-    for callback in listeners:
-        callback(new_system)  # Library calls Your App!
+    print(f"[GAME -> LIBRARY] Event arrived: Jumped to {new_system}")
+    for callback in subscribers:
+        callback(new_system)  # Library calls Your App's Callback!
 
 # --- YOUR APP ---
 def play_chime(system: str) -> None:
     print(f"[LIBRARY -> YOUR APP] Chime played for {system}!")
 
-subscribe(play_chime)  # Step 1: Your App signs up
-on_game_packet("Sol")  # Step 2: Library interrupts and calls Your App
+subscribe(play_chime)  # Step 1: Your App registers a Subscriber
+on_game_packet("Sol")  # Step 2: Library interrupts and calls Your App's Callback
 ```
 
 ---
@@ -129,30 +130,31 @@ Use this table whenever you lose track of **Subject (Caller)** vs. **Object (Tar
 
 | Action | Caller (Subject) | Verb (Action) | Target (Object) | Remembers Data? |
 | :--- | :--- | :--- | :--- | :--- |
-| **Update State** | `ed-state-client` | Runs Reducer | Whiteboard in RAM | **Yes** (overwrites snapshot) |
-| **Read State (Pull)** | **Your App** | Reads snapshot | `ed-state-client` | **Yes** (reads latest value) |
-| **Subscribe** | **Your App** (startup) | Registers function | `ed-event-client` | Function pointer only |
-| **Dispatch (Push)** | **`ed-event-client`** | Calls function | **Your App's function** | **No** (forgets immediately) |
+| **Update State** | `ed-state-client` | Runs **Reducer** | **Snapshot** in RAM | **Yes** (overwrites **Snapshot**) |
+| **Read State (Pull)** | **Your App** | Reads **Snapshot** | `ed-state-client` | **Yes** (reads latest **Snapshot**) |
+| **Subscribe** | **Your App** (startup) | Registers **Subscriber** | `ed-event-client` **Event Bus** | Stores **Callback** pointer only |
+| **Dispatch (Push)** | **`ed-event-client`** | Calls **Callback** | **Your App's Callback** | **No** (forgets **Event** immediately) |
 
 ### Which Library Should Your App Use?
 
 | What You Are Building | Use This Package | Why |
 | :--- | :--- | :--- |
-| **HUD, Dashboard, Cockpit Loop** | `ed-state-client` (Scoreboard) | Your App reads RAM every frame (60 FPS) with zero callbacks. |
-| **Discord Bot, Audio Siren, Logger** | `ed-event-client` (Doorbell) | Your App only wakes up when a specific event happens. |
+| **HUD, Dashboard, Cockpit Loop** | `ed-state-client` (Scoreboard / **Pull**) | **Your App** runs **State Sampling** every frame (60 FPS) with zero **Callbacks**. |
+| **Discord Bot, Audio Siren, Logger** | `ed-event-client` (Doorbell / **Push**) | **Your App** only wakes up when an **Event** triggers a **Callback**. |
 
 ---
 
 ## 6. Three Core Safety Rules (Plain English)
 
-1. **The Invariant Gate (`ed-state-client`):** Before **The Library** runs a Reducer, it drops physically impossible packets (for example, a packet claiming `DOCKED` and `SUPERCRUISE` at the same time).
-2. **Non-Blocking Callbacks (`ed-event-client`):** When **The Library** calls **Your App**, it schedules the call in the background (`asyncio.create_task`) so a slow callback never freezes the network stream.
-3. **The Ordering Law (Combined Apps Only):** If a single app ever runs both a Scoreboard and a Doorbell together, **The Library** must update the Scoreboard **before** ringing the Doorbell—otherwise **Your App's** callback reads stale state.
+1. **The Invariant Gate (`ed-state-client`):** Before **The Library** runs a **Reducer**, it drops physically impossible **Frames** (for example, a **Frame** violating a **Mutex Invariant** by claiming `DOCKED` and `SUPERCRUISE` at the same time).
+2. **Fire-and-Forget Callbacks (`ed-event-client`):** When **The Library** calls **Your App's Callback**, it schedules the call in the background (`asyncio.create_task`) so a slow **Callback** never freezes the network stream.
+3. **The Ordering Law (Combined Apps Only):** If a single app ever runs both a **Reducer** and an **Event Bus** together, **The Library** must update the **Snapshot** **before** calling **Callbacks**—otherwise **Your App's Callback** reads stale **State**.
 
 ---
 
 ## 7. Deep-Dive References (Read Only When Needed)
 
+- **Canonical Ecosystem Glossary:** [`architecture/reference/glossary.md`](../reference/glossary.md)
 - **Concurrency, Threading, Race Conditions & Async Patterns:** [`architecture/reference/telemetry_concurrency_and_threading_reference.md`](../reference/telemetry_concurrency_and_threading_reference.md)
 - **Repository Split Blueprint (`ed-state-client` & `ed-event-client`):** [`architecture/adr/drafts/decoupling_state_and_event_client_repositories.md`](../adr/drafts/decoupling_state_and_event_client_repositories.md)
 - **Shared vs. Redundant Ingestion Pipeline Analysis:** [`architecture/notes/cross_client_shared_and_redundant_processes.md`](cross_client_shared_and_redundant_processes.md)
