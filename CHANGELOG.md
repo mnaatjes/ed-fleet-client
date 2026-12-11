@@ -12,7 +12,7 @@ All notable changes to this project will be documented in this file.
 - Added deterministic Diataxis Reference generator for materialized state projections and reducers (`docs/reference/state_projections_and_reducers.md`) (Resolves #13, PR #14).
 - Added deterministic Diataxis Reference catalog of event-only (unmapped) telemetry properties (`docs/reference/event_streaming_catalog.md`).
 - Added Diataxis Explanation guide `docs/explanation/telemetry_pipeline_and_state_hierarchy.md` detailing the 4-stage hierarchy from raw wire payload, schema contract, async event dispatch, to pure reducer state projections.
-- Added comprehensive engineering primer `architecture/notes/event_driven_telemetry_and_state_fundamentals.md` covering EDA best practices, state stores, the Ordering Law, game loops, and asynchronous push vs. pull taxonomies (PR #15).
+- Added concise, actor-anchored telemetry fundamentals primer `architecture/notes/event_driven_telemetry_and_state_fundamentals.md` (State/Scoreboard/Pull vs. Event/Doorbell/Push with sequence diagrams and runnable trace examples) and extracted deep concurrency/threading mechanics into `architecture/reference/telemetry_concurrency_and_threading_reference.md` (PR #15).
 - Implemented deterministic telemetry property-to-event derivation and fidelity pipeline (`scripts/map_property_event_matrix.py` and `scripts/pipeline/`) governed by ADR 0005 and SDD 0006.
 - Added upstream version validator enforcing strict pinning against `ed-models` revision in `pyproject.toml`.
 - Added multi-vector fidelity scoring engine ($S_{\text{fidelity}} = 0.35C + 0.30U + 0.20A + 0.15R$) evaluating completeness, uniqueness, timing phase accuracy, and cadence.

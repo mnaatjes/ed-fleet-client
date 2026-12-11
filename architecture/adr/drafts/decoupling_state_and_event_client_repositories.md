@@ -9,41 +9,43 @@ tags: ["architecture", "adr", "draft", "decoupling", "state-client", "event-clie
 
 ## 1. Context and Problem Statement
 
-The current `ed-fleet-client` repository bundles two fundamentally distinct telemetry consumption paradigms into a single unified library and facade object (`EliteDangerousClient`):
-1. **Synchronous State Engine & Reducers:** Passive, deterministic, in-memory materialized projections (`client.location`, `client.ship`, `client.session`) designed for game loops and high-frequency UI sampling.
-2. **Asynchronous Reactive Event Bus:** Active, non-blocking pub/sub observer mechanisms (`@client.on(EventType)`, `client.subscribe()`) designed for notifications, alerts, audio cues, and side-effect delegation.
+The current `ed-fleet-client` repository bundles two conflicting mental models into one unified class (`EliteDangerousClient`):
 
-While both subsystems consume upstream *Elite Dangerous* telemetry (originating from `ed-telemetry` REST/SSE or WebSocket streams and typed via `ed-models`), their co-location within a single package introduces architectural and cognitive friction:
-* **Conflation of Consumption Paradigms:** Developers struggle with competing mental models (push vs. pull). Subscribing to `@client.on(FSDJump)` feels redundant when `client.location.star_system` is also available, blurring the line between discrete past events and continuous ambient state.
-* **Competing Operational Lifecycles:** An overlay HUD only needs instantaneous state sampling in RAM with zero overhead and does not need event queueing or listener callback loops. Conversely, a Discord bot or alert siren only needs discrete event triggers and does not require allocating memory for continuous 3D coordinate and orbital tracking projections.
-* **Premature UX Facade Complexity:** Attempting to unify these two paradigms into an all-in-one developer facade (`EliteDangerousClient`) prematurely entangles transport lifecycle management, state mutation, invariant gating, and event dispatching before the underlying core primitives are independently stable and rigorously tested.
+1. **Scoreboard / Pull (`ed-state-client`):** **The Library** runs Reducers in the background to update an in-memory whiteboard (`client.location`, `client.ship`, `client.session`). **Your App** reads the whiteboard whenever it wants.
+2. **Doorbell / Push (`ed-event-client`):** **The Library** remembers nothing. When **The Game** sends an event, **The Library** interrupts and calls **Your App's** registered callbacks (`@client.on(EventType)`).
 
-We require an architectural blueprint for decomposing this ecosystem into two focused, independent, and specialized client repositories: `ed-state-client` and `ed-event-client`. Constructing a higher-level composite SDK or developer facade is intentionally deferred until both specialized clients are fully implemented, benchmarked, and verified.
+Bundling both paradigms inside one package creates cognitive and operational friction:
+
+* **Mental Model Collision:** Developers lose track of whether **Your App** should read state or listen for events, and whether **Your App** or **The Library** is the caller.
+* **Unnecessary Runtime Overhead:** A HUD overlay only needs a Scoreboard in RAM—not an event bus or callback queues. A Discord bot only needs a Doorbell—not 3D coordinate projections.
+* **Premature Facade Coupling:** Unifying both paradigms inside `EliteDangerousClient` entangles transport, invariant gating, state mutation, and callback dispatch before either core package is independently proven.
+
+This draft ADR specifies splitting `ed-fleet-client` into two isolated packages: `ed-state-client` and `ed-event-client`. Any higher-level composite SDK is explicitly deferred until both core packages are stable.
+
+> **Prerequisite Reading:** See [`event_driven_telemetry_and_state_fundamentals.md`](../../notes/event_driven_telemetry_and_state_fundamentals.md) for the 3-actor Scoreboard vs. Doorbell primer.
 
 ---
 
 ## 2. Proposed Dual-Repository Topology
 
-The current monolithic client architecture will be split strictly into two focused domain packages:
-
 ```mermaid
 flowchart TD
-    Upstream["ed-models (Shared Schemas & AST Data Contracts)"] --> SC["ed-state-client (Materialized State Projections)"]
-    Upstream --> EC["ed-event-client (Reactive Pub/Sub Streaming Bus)"]
+    Models["ed-models (Shared Data Schemas)"] --> SC["ed-state-client (Scoreboard / Pull)"]
+    Models --> EC["ed-event-client (Doorbell / Push)"]
 
-    Wire["ed-telemetry (Transport / SSE / Sockets)"] --> SC
-    Wire --> EC
+    Game["The Game (ed-telemetry Stream)"] --> SC
+    Game --> EC
 
-    SC --> AppHUD["Game HUDs / Cockpit Loops / Overlays"]
-    EC --> AppBots["Discord Bots / Warning Sirens / Event Loggers"]
+    SC --> HUD["Your App: HUDs / Game Loops"]
+    EC --> Bot["Your App: Discord Bots / Audio Sirens"]
 ```
 
-### Repository Matrix
+### Repository & Caller-Target Matrix
 
-| Repository Name | Primary Paradigm | Core Responsibility | Key Invariants |
-| :--- | :--- | :--- | :--- |
-| `ed-state-client` | **Pull / Synchronous Sampling** | Ingest stream $\to$ Invariant Gate $\to$ Pure State Reducers $\to$ In-Memory RAM Projections | Zero async user callbacks; read operations take nanoseconds; pure functional reducers; immutable dataclass projections. |
-| `ed-event-client` | **Push / Reactive Dispatch** | Ingest stream $\to$ Filter/Validate $\to$ Asynchronous Pub/Sub Fanout | Zero state retention; fire-and-forget concurrency; slowest listener cannot delay stream; no coordinate/loadout memory footprint. |
+| Repository | Mental Model | Who Calls Whom? (`Caller -> Target`) | Core Pipeline | Remembers State? |
+| :--- | :--- | :--- | :--- | :--- |
+| **`ed-state-client`** | **Scoreboard (Pull)** | **Your App** reads **`ed-state-client`** RAM | **The Game** $\to$ Invariant Gate $\to$ Pure Reducers $\to$ RAM Whiteboard | **Yes** (latest immutable snapshot) |
+| **`ed-event-client`** | **Doorbell (Push)** | **`ed-event-client`** calls **Your App's** callback | **The Game** $\to$ Deduplication Filter $\to$ Async Callback Fanout | **No** (forgets immediately) |
 
 ---
 

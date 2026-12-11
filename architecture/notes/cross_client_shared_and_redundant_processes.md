@@ -7,25 +7,25 @@ last_updated_at: "2026-11-24"
 
 # Cross-Client Architectural Analysis: Shared, Divergent, and Redundant Processes in ed-state-client and ed-event-client
 
-This document details the process commonalities, operational redundancies, and structural divergences between the two decoupled telemetry packages: `ed-state-client` and `ed-event-client`.
+This note compares the 9 pipeline stages of **`ed-state-client` (Scoreboard / Pull)** and **`ed-event-client` (Doorbell / Push)** to show what both packages duplicate when reading from **The Game (`ed-telemetry`)** and where they diverge.
 
-Beyond specifying upstream package dependencies (such as `ed-models` and `ed-transport`), this analysis examines the mechanical pipeline stages—specifically wire stream connection, payload unwrapping, domain model hydration, deduplication, and endpoint interaction with `ed-telemetry`.
+> **Fixed Actors:** **The Game** (`ed-telemetry` daemon), **The Library** (`ed-state-client` or `ed-event-client`), and **Your App** (HUD, bot, or script).
 
 ---
 
-## 1. Executive Process Comparison Matrix
+## 1. Executive Process Comparison Matrix (Caller $\to$ Target)
 
-| Pipeline Stage / Process | `ed-state-client` (Pull / Sampling) | `ed-event-client` (Push / Pub-Sub) | Relationship & Redundancy Level |
-| :--- | :--- | :--- | :--- |
-| **1. Upstream Wire Transport** | Connects to `ed-telemetry` SSE stream (`/api/v1/stream`) or WebSocket. | Connects to `ed-telemetry` SSE stream (`/api/v1/stream`) or WebSocket. | **100% Identical / Duplicated.** Both maintain identical HTTP client and reconnection logic. |
-| **2. Initial State Seeding** | Calls `GET /api/v1/state` and `GET /api/v1/status` on startup. | Does not call snapshot endpoints; listens only to forward-moving events. | **Divergent.** Exclusive to `ed-state-client` to initialize RAM projections. |
-| **3. Wire Envelope Unwrapping** | Extracts nested JSON string (`"payload"`, `"payload_json"`, or `"raw_payload"`). | Extracts nested JSON string (`"payload"`, `"payload_json"`, or `"raw_payload"`). | **100% Identical / Duplicated.** Unwraps topic envelopes and SSE frame wrappers. |
-| **4. Domain Model Hydration** | Hydrates payloads into typed `ed-models` (`StatusTelemetry` and `JournalEvent`). | Hydrates payloads into typed `ed-models` (`StatusTelemetry` and `JournalEvent`). | **90% Shared.** Both require mapping JSON dictionaries to typed dataclasses. |
-| **5. Historical Frame Filtering** | Drops frames where `timestamp < session_start` (unless replaying history). | Drops frames where `timestamp < session_start` to prevent replay triggers. | **100% Identical / Duplicated.** Prevents historic re-fires on reconnect. |
-| **6. Event Deduplication** | Idempotent by nature (pure reducers overwrite state idempotently). | Requires deduplication window to prevent re-firing alert callbacks on reconnections. | **Divergent.** `ed-event-client` must track sliding cache of event UUIDs/hashes. |
-| **7. Invariant Mutex Gating** | Mandatory gate: Drops physically contradictory frames (`validate_mutex_invariants`). | Optional / Minimal: Dispatches events as raw notifications without state gating. | **Divergent.** Invariants protect state stores, not transient event signals. |
-| **8. State Engine Reduction** | Folds event into RAM projections (`LocationProjection`, `ShipProjection`). | None. Zero state memory allocated. | **Divergent.** Core engine of `ed-state-client`. |
-| **9. Observer Callback Dispatch** | None. Pure passive in-memory queries. | Asynchronous `loop.create_task()` fanout to registered user handlers. | **Divergent.** Core engine of `ed-event-client`. |
+| Pipeline Stage | Who Calls Whom? (`Caller -> Target`) | `ed-state-client` (Scoreboard / Pull) | `ed-event-client` (Doorbell / Push) | Shared or Divergent? |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Wire Stream Connection** | **The Library** $\to$ **The Game** (`GET /api/v1/stream`) | Opens SSE/WebSocket stream with reconnect backoff. | Opens SSE/WebSocket stream with reconnect backoff. | **100% Shared (Duplicated)** |
+| **2. Initial State Seeding** | **`ed-state-client`** $\to$ **The Game** (`GET /api/v1/state`) | Fetches initial snapshot on startup to fill RAM whiteboard. | Skipped (listens only to forward-moving events). | **Divergent** (`ed-state-client` only) |
+| **3. Envelope Unwrapping** | **The Library** (internal) | Unwraps `"payload"`, `"payload_json"`, or `"raw_payload"`. | Unwraps `"payload"`, `"payload_json"`, or `"raw_payload"`. | **100% Shared (Duplicated)** |
+| **4. Model Hydration** | **The Library** $\to$ `ed-models` | Parses JSON into `StatusTelemetry` / `JournalEvent`. | Parses JSON into `StatusTelemetry` / `JournalEvent`. | **90% Shared** |
+| **5. Historical Filtering** | **The Library** (internal) | Drops frames older than `session_start`. | Drops frames older than `session_start`. | **100% Shared (Duplicated)** |
+| **6. Event Deduplication** | **`ed-event-client`** (internal) | Not needed (pure reducers overwrite idempotently). | Tracks sliding UUID/hash cache to prevent duplicate alerts. | **Divergent** (`ed-event-client` only) |
+| **7. Invariant Mutex Gate** | **`ed-state-client`** (internal) | Drops physically impossible frames (`DOCKED` + `SUPERCRUISE`). | Skipped (forwards raw events verbatim). | **Divergent** (`ed-state-client` only) |
+| **8. State Reduction** | **`ed-state-client`** $\to$ Pure Reducer | Updates RAM whiteboard (`client.location`, `client.ship`). | Skipped (zero state stored). | **Divergent** (`ed-state-client` only) |
+| **9. App Consumption** | **Pull:** **Your App** $\to$ Lib / **Push:** Lib $\to$ **Your App** | **Your App** reads RAM snapshot on its own schedule. | **`ed-event-client`** calls **Your App's** callbacks (`create_task`). | **Divergent** (Core boundary) |
 
 ---
 
