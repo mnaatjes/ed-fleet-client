@@ -2,6 +2,7 @@
 title: "Draft ADR: Decoupling Telemetry State Projections and Event Streaming Bus into Specialized Client Repositories"
 status: "draft"
 date: "2026-11-24"
+last_updated_at: "2026-12-13"
 tags: ["architecture", "adr", "draft", "decoupling", "state-client", "event-client", "repository-topology", "boundaries"]
 ---
 
@@ -26,15 +27,16 @@ This draft ADR specifies splitting `ed-fleet-client` into two isolated packages:
 
 ---
 
-## 2. Proposed Dual-Repository Topology
+## 2. Proposed Dual-Repository Topology (Backed by `ed-client-core`)
 
 ```mermaid
 flowchart TD
-    Models["ed-models (Shared Data Schemas)"] --> SC["ed-state-client (Scoreboard / Pull)"]
-    Models --> EC["ed-event-client (Doorbell / Push)"]
+    Models["ed-models v0.2.1 (Shared Data Schemas)"] --> Core["ed-client-core v0.1.0 (Stages 3–5: Unwrap, Hydrate, Filter)"]
+    Transport["ed-transport v0.2.0 (Stage 1: HTTP/SSE Wire + default_headers)"] --> Core
+    Game["The Game (ed-telemetry Stream)"] --> Transport
 
-    Game["The Game (ed-telemetry Stream)"] --> SC
-    Game --> EC
+    Core --> SC["ed-state-client (Hexagonal / Scoreboard / Pull)"]
+    Core --> EC["ed-event-client (Hexagonal / Doorbell / Push)"]
 
     SC --> HUD["Your App: HUDs / Game Loops"]
     EC --> Bot["Your App: Discord Bots / Audio Sirens"]
@@ -42,10 +44,11 @@ flowchart TD
 
 ### Repository & Caller-Target Matrix
 
-| Repository | Mental Model | Who Calls Whom? (`Caller -> Target`) | Core Pipeline | Remembers State? |
-| :--- | :--- | :--- | :--- | :--- |
-| **`ed-state-client`** | **Scoreboard (Pull)** | **Your App** reads **`ed-state-client`** RAM **Snapshot** | **The Game** $\to$ **Invariant Gate** $\to$ Pure **Reducers** $\to$ RAM **Snapshot** | **Yes** (latest immutable **Snapshot**) |
-| **`ed-event-client`** | **Doorbell (Push)** | **`ed-event-client`** calls **Your App's Callback** | **The Game** $\to$ **Deduplication** $\to$ **Event Bus** $\to$ **Callbacks** | **No** (forgets immediately) |
+| Repository | Architecture | Mental Model | Who Calls Whom? (`Caller -> Target`) | Core Pipeline | Remembers State? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`ed-client-core`** (`v0.1.0`, Released) | **Flat Modular + Top-Level Facade** | **Shared Ingestion Core** | `ed-state-client` / `ed-event-client` $\to$ `HydratedStream` | `ed-transport` $\to$ **Envelope** Unwrap $\to$ **Historical Frame Filtering** $\to$ **Hydration** | **No** (stateless `AsyncIterator`) |
+| **`ed-state-client`** | **Hexagonal (Ports & Adapters)** | **Scoreboard (Pull)** | **Your App** reads **`ed-state-client`** RAM **Snapshot** | `ed-client-core` $\to$ **Invariant Gate** $\to$ Pure **Reducers** $\to$ RAM **Snapshot** | **Yes** (latest immutable **Snapshot**) |
+| **`ed-event-client`** | **Hexagonal (Ports & Adapters)** | **Doorbell (Push)** | **`ed-event-client`** calls **Your App's Callback** | `ed-client-core` $\to$ **Deduplication** $\to$ **Event Bus** $\to$ **Callbacks** | **No** (forgets immediately) |
 
 ---
 
@@ -54,15 +57,16 @@ flowchart TD
 ### A. Repository 1: `ed-state-client`
 
 * **Repository Identity:** `github.com/mnaatjes/ed-state-client`
+* **Direct Dependencies (PEP 508):** `ed-client-core` (`rev = "v0.1.0"`), `ed-models` (`rev = "v0.2.1"`), `ed-transport` (`rev = "v0.2.0"`, for `GET /api/v1/state` initial seeding).
 * **Target Apps (`Your App`):** Cockpit simulators, HUD overlays (Dear ImGui, Qt, Flutter), telemetry loggers, and immediate-mode render loops.
 * **Scope & Boundaries:**
-  * **Strictly In-Scope:** Wire transport ingestion; **Initial State Seeding**; **Invariant Gate** (`validate_mutex_invariants()`); pure **Reducers**; immutable dataclass **Snapshots** (`LocationProjection`, `ShipProjection`, `SessionProjection`).
-  * **Strictly Out-of-Scope:** **Event Bus**, **Subscribers**, **Callbacks** (`@client.on`), Discord alerts, background user tasks, and astronomical route calculations.
+  * **Strictly In-Scope:** **Initial State Seeding** orchestration (`GET /api/v1/state` hydrated via `ed_client_core.hydrate_status` / `hydrate_journal_event`); consuming `ed_client_core.HydratedStream`; **Invariant Gate** (`validate_mutex_invariants()`); pure **Reducers**; immutable dataclass **Snapshots** (`LocationProjection`, `ShipProjection`, `SessionProjection`).
+  * **Strictly Out-of-Scope:** SSE wire parsing, **Envelope** unwrapping, raw `ed-models` **Hydration**, **Historical Frame Filtering** (all delegated to `ed-client-core`); **Event Bus**, **Subscribers**, **Callbacks** (`@client.on`), Discord alerts.
 
 #### Directory Topology
 ```text
 ed-state-client/
-├── pyproject.toml
+├── pyproject.toml                          # Depends on ed-client-core v0.1.0, ed-models v0.2.1, ed-transport v0.2.0
 ├── src/
 │   └── ed_state_client/
 │       ├── __init__.py                     # Exports StateClient, StateConfig, Snapshots
@@ -77,10 +81,11 @@ ed-state-client/
 │       │   │       └── exploration.py
 │       │   └── engine.py                   # Atomic Reference Swap state container
 │       ├── ports/
-│       │   ├── transport_port.py           # Ingestion wire contract
+│       │   ├── ingestion_port.py           # Consumes hydrated StatusTelemetry | JournalEvent stream
 │       │   └── state_store_port.py         # Snapshot read contract
 │       └── adapters/
-│           ├── http_sse_transport.py       # Default driven transport for ed-telemetry
+│           ├── core_stream_adapter.py      # Thin adapter wrapping ed_client_core.HydratedStream
+│           ├── state_seed_adapter.py       # GET /api/v1/state via ed-transport + ed-client-core hydrators
 │           └── client.py                   # StateClient exposing .location, .ship, .session
 └── tests/
 ```
@@ -89,7 +94,7 @@ ed-state-client/
 ```python
 from ed_state_client import StateClient
 
-async with StateClient(url="http://localhost:8080/api/v1") as client:
+async with StateClient(base_url="http://localhost:8080") as client:
     while True:
         # Instant synchronous Pull directly from RAM Snapshot (nanoseconds)
         print(f"System: {client.location.star_system}, Docked: {client.location.docked}")
@@ -98,7 +103,7 @@ async with StateClient(url="http://localhost:8080/api/v1") as client:
 
 #### Key Concepts Covered
 1. **Pure Reducers:** State transitions are isolated, deterministic functions with zero side effects ($S_{t+1} = \text{reduce}(S_t, E)$).
-2. **Invariant Gate:** Drops physically impossible **Frames** violating **Mutex Invariants** prior to running **Reducers**.
+2. **Invariant Gate:** Drops physically impossible hydrated `StatusTelemetry` / `JournalEvent` items violating **Mutex Invariants** prior to running **Reducers**.
 3. **State Sampling (Pull):** **Your App** reads local RAM **Snapshots** inside high-frequency game loops (60 FPS / 16ms) with zero network overhead.
 
 ---
@@ -106,27 +111,28 @@ async with StateClient(url="http://localhost:8080/api/v1") as client:
 ### B. Repository 2: `ed-event-client`
 
 * **Repository Identity:** `github.com/mnaatjes/ed-event-client`
+* **Direct Dependencies (PEP 508):** `ed-client-core` (`rev = "v0.1.0"`), `ed-models` (`rev = "v0.2.1"`). *(Zero direct `ed-transport` dependency required.)*
 * **Target Apps (`Your App`):** Automation bots (Discord, Twitch), spatial warning sirens, voice assistants, and reactive automation scripts.
 * **Scope & Boundaries:**
-  * **Strictly In-Scope:** Real-time SSE/WebSocket stream ingestion; **Historical Frame Filtering**; **Deduplication**; **Event Bus** **Subscriber** management (`@client.on(EventType)`, `subscribe()`); **Fire-and-Forget** **Callback** scheduling; **One-Shot Awaiters** (`wait_for`).
-  * **Strictly Out-of-Scope:** Storing **State** or **Snapshots**; ship loadout models; **Invariant Gate** filtering; route calculation.
+  * **Strictly In-Scope:** Consuming `ed_client_core.HydratedStream`; sliding-window **Deduplication**; **Event Bus** **Subscriber** management (`@client.on(EventType)`, `subscribe()`); **Fire-and-Forget** **Callback** scheduling; **One-Shot Awaiters** (`wait_for`).
+  * **Strictly Out-of-Scope:** SSE wire parsing, **Envelope** unwrapping, raw `ed-models` **Hydration**, **Historical Frame Filtering** (all delegated to `ed-client-core`); storing **State** or **Snapshots**; **Invariant Gate** filtering.
 
 #### Directory Topology
 ```text
 ed-event-client/
-├── pyproject.toml
+├── pyproject.toml                          # Depends on ed-client-core v0.1.0, ed-models v0.2.1
 ├── src/
 │   └── ed_event_client/
 │       ├── __init__.py                     # Exports EventClient, EventConfig, Subscriber
 │       ├── core/
 │       │   ├── bus.py                      # Stateless in-memory Event Bus
 │       │   ├── models.py                   # Subscriber metadata, Callback type signatures
-│       │   └── filters.py                  # Deduplication, Historical Frame Filtering
+│       │   └── dedup.py                    # Sliding-window Deduplication cache
 │       ├── ports/
-│       │   ├── transport_port.py           # Ingestion wire contract
+│       │   ├── ingestion_port.py           # Consumes hydrated StatusTelemetry | JournalEvent stream
 │       │   └── event_bus_port.py           # Event Bus interface contract
 │       └── adapters/
-│           ├── http_sse_transport.py       # Default driven transport for ed-telemetry
+│           ├── core_stream_adapter.py      # Thin adapter wrapping ed_client_core.HydratedStream
 │           └── client.py                   # EventClient exposing .on(), .subscribe(), .wait_for()
 └── tests/
 ```
@@ -136,7 +142,7 @@ ed-event-client/
 from ed_event_client import EventClient
 from ed_models.events import FSDJump, UnderAttack
 
-client = EventClient(url="http://localhost:8080/api/v1")
+client = EventClient(base_url="http://localhost:8080")
 
 @client.on(FSDJump)
 async def handle_jump(event: FSDJump) -> None:
@@ -173,7 +179,7 @@ await client.start()
 
 ## 5. Next Steps for Decision Finalization
 
-1. Review and refine the dual-repository specifications with stakeholders.
-2. Complete testing and stabilization of existing state reduction and event dispatch routines in the current codebase.
-3. Establish repository infrastructure and CI pipelines for `ed-state-client` and `ed-event-client`.
-4. Migrate code modules into their respective repositories.
+1. **Completed Prerequisites:** `ed-transport` (`v0.2.0` with `default_headers`) and `ed-client-core` (`v0.1.0` covering Stages 3–5 ingestion) are implemented, verified, and released.
+2. Promote this draft ADR to an accepted numbered ADR once stakeholders approve the dual-repository boundaries.
+3. Initialize Hexagonal repository infrastructure and CI pipelines for `ed-state-client` and `ed-event-client` pinning `ed-client-core` (`v0.1.0`).
+4. Migrate state reducers/invariants into `ed-state-client` and the event bus/deduplication logic into `ed-event-client`.

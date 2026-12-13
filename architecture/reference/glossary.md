@@ -87,9 +87,11 @@ Every workflow across the ecosystem involves only these 3 actors:
 | Package | Role | Paradigm | Remembers State? |
 | :--- | :--- | :--- | :--- |
 | **`ed-telemetry`** | Upstream daemon reading Frontier journals and `Status.json`, serving REST + SSE/WebSocket streams (**The Game**). | Broadcaster | Serves latest snapshot via REST |
-| **`ed-models`** | Shared typed Python dataclasses for all *Elite Dangerous* **Events** and cockpit status flags. | Schema Contract | N/A (data types only) |
-| **`ed-state-client`** | Specialized **Scoreboard** client: wire ingest $\to$ **Invariant Gate** $\to$ **Reducers** $\to$ RAM **Snapshots**. | **Pull** | **Yes** |
-| **`ed-event-client`** | Specialized **Doorbell** client: wire ingest $\to$ **Deduplication** $\to$ **Event Bus** $\to$ **Callbacks**. | **Push** | **No** |
+| **`ed-models`** (`v0.2.1`) | Shared typed Python dataclasses for all *Elite Dangerous* **Events** and cockpit status flags. | Schema Contract | N/A (data types only) |
+| **`ed-transport`** (`v0.2.0`) | Resilient Hexagonal HTTP/SSE wire transport engine with reconnect backoff and optional `default_headers`. | Wire Transport | No |
+| **`ed-client-core`** (`v0.1.0`) | Flat Modular Core ingestion library: `ed-transport` $\to$ **Envelope** Unwrapping $\to$ **Historical Frame Filtering** $\to$ **Hydration**. | Shared Ingestion (`AsyncIterator`) | **No** (stateless) |
+| **`ed-state-client`** | Specialized Hexagonal **Scoreboard** client: `ed-client-core` $\to$ **Invariant Gate** $\to$ **Reducers** $\to$ RAM **Snapshots**. | **Pull** | **Yes** |
+| **`ed-event-client`** | Specialized Hexagonal **Doorbell** client: `ed-client-core` $\to$ **Deduplication** $\to$ **Event Bus** $\to$ **Callbacks**. | **Push** | **No** |
 | **`ed-fleet-client`** | Current monolithic library being decoupled into `ed-state-client` and `ed-event-client`. | Legacy Combined | Yes (transitional) |
 
 ---
