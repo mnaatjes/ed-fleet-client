@@ -2,6 +2,7 @@
 title: "Draft ADR: Decoupling Telemetry State Projections and Event Streaming Bus into Specialized Client Repositories"
 status: "draft"
 date: "2026-11-24"
+last_updated_at: "2026-12-13"
 tags: ["architecture", "adr", "draft", "decoupling", "state-client", "event-client", "repository-topology", "boundaries"]
 ---
 
@@ -93,7 +94,7 @@ ed-state-client/
 ```python
 from ed_state_client import StateClient
 
-async with StateClient(url="http://localhost:8080/api/v1") as client:
+async with StateClient(base_url="http://localhost:8080") as client:
     while True:
         # Instant synchronous Pull directly from RAM Snapshot (nanoseconds)
         print(f"System: {client.location.star_system}, Docked: {client.location.docked}")
@@ -102,7 +103,7 @@ async with StateClient(url="http://localhost:8080/api/v1") as client:
 
 #### Key Concepts Covered
 1. **Pure Reducers:** State transitions are isolated, deterministic functions with zero side effects ($S_{t+1} = \text{reduce}(S_t, E)$).
-2. **Invariant Gate:** Drops physically impossible **Frames** violating **Mutex Invariants** prior to running **Reducers**.
+2. **Invariant Gate:** Drops physically impossible hydrated `StatusTelemetry` / `JournalEvent` items violating **Mutex Invariants** prior to running **Reducers**.
 3. **State Sampling (Pull):** **Your App** reads local RAM **Snapshots** inside high-frequency game loops (60 FPS / 16ms) with zero network overhead.
 
 ---
@@ -141,7 +142,7 @@ ed-event-client/
 from ed_event_client import EventClient
 from ed_models.events import FSDJump, UnderAttack
 
-client = EventClient(url="http://localhost:8080/api/v1")
+client = EventClient(base_url="http://localhost:8080")
 
 @client.on(FSDJump)
 async def handle_jump(event: FSDJump) -> None:
@@ -178,7 +179,7 @@ await client.start()
 
 ## 5. Next Steps for Decision Finalization
 
-1. Review and refine the dual-repository specifications with stakeholders.
-2. Complete testing and stabilization of existing state reduction and event dispatch routines in the current codebase.
-3. Establish repository infrastructure and CI pipelines for `ed-state-client` and `ed-event-client`.
-4. Migrate code modules into their respective repositories.
+1. **Completed Prerequisites:** `ed-transport` (`v0.2.0` with `default_headers`) and `ed-client-core` (`v0.1.0` covering Stages 3–5 ingestion) are implemented, verified, and released.
+2. Promote this draft ADR to an accepted numbered ADR once stakeholders approve the dual-repository boundaries.
+3. Initialize Hexagonal repository infrastructure and CI pipelines for `ed-state-client` and `ed-event-client` pinning `ed-client-core` (`v0.1.0`).
+4. Migrate state reducers/invariants into `ed-state-client` and the event bus/deduplication logic into `ed-event-client`.
