@@ -84,3 +84,6 @@ replace = "**Version:** {new_version}"
 filename = "CHANGELOG.md"
 search = "## [Unreleased]"
 replace = "## [Unreleased]\n\n## [{new_version}] - {now:%Y-%m-%d}"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ed_fleet_client"]
