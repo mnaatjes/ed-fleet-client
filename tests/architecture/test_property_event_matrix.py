@@ -18,8 +18,8 @@ def test_version_validator_matches_pyproject() -> None:
     validator = VersionValidator(REPO_ROOT / "pyproject.toml")
     result = validator.validate()
     assert result.is_valid, result.details
-    assert result.pinned_rev == "v0.2.1"
-    assert result.installed_version == "0.2.1"
+    assert result.pinned_rev == "v0.2.2"
+    assert result.installed_version == "0.2.2"
 
 
 def test_schema_inspector_extracts_known_events_and_fields() -> None:
